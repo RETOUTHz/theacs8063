@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="th">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Photo | theacs8063</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="apple-touch-icon" href="favicon.png">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;500;700&family=Anton&family=Permanent+Marker&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="timeline.css">
+</head>
+
+<body class="page">
+  <div class="stage">
+    <div class="tilt" id="tilt"></div>
+  </div>
+
+  <nav>
+    <a class="logo" href="index.html">8063</a>
+    <ul>
+      <li><a href="index.html">หน้าแรก</a></li>
+      <li><a href="https://acsproject-pi.vercel.app/tcas8063">มหาวิทยาลัย</a></li>
+      <li><a href="timeline.html">กำหนดการ</a></li>
+      <li><a href="photo.html" class="active">รูปภาพ</a></li>
+    </ul>
+  </nav>
+
+  <!-- Student ID Gate (M.6 only, room-locked) -->
+  <section id="auth-gate" class="auth-gate">
+    <form id="auth-form" class="auth-card" autocomplete="off">
+      <span class="auth-pill">ACS 8063 · ชั้นมัธยมศึกษาปีที่ 6</span>
+      <h1 class="auth-title">ยืนยันตัวตนเข้าดูอัลบั้มห้อง</h1>
+      <p class="auth-desc">กรอกเลขประจำตัวนักเรียน</p>
+      <input id="student-id-input" class="auth-input" type="text" inputmode="numeric" maxlength="10"
+        placeholder="เลขประจำตัวนักเรียน" required>
+      <div id="auth-error" class="auth-error" hidden></div>
+      <button type="submit" class="btn auth-submit">เข้าสู่อัลบั้มห้อง</button>
+    </form>
+  </section>
+
+  <main id="photo-app" class="photo-wrap" hidden>
+    <div class="photo-head">
+      <div class="photo-title-group">
+        <h1 class="page-title">Photo <span id="current-folder-name" class="folder-badge"></span></h1>
+        <span id="student-chip" class="student-chip"></span>
+        <button id="btn-back-folder" type="button" class="btn ghost btn-sm" hidden>← ย้อนกลับ</button>
+      </div>
+      <div class="photo-actions">
+        <button id="btn-refresh" type="button" class="btn ghost" title="รีเฟรชรายการ">รีเฟรช</button>
+        <button id="btn-upload" type="button" class="btn">+ เพิ่มรูป / คลิป</button>
+        <button id="btn-logout" type="button" class="btn ghost" title="เปลี่ยนเลขประจำตัว">ออกจากระบบ</button>
+      </div>
+    </div>
+    <div class="photo-layout">
+      <aside class="folder-sidebar" aria-label="เลือกโฟลเดอร์">
+        <div class="sidebar-label">โฟลเดอร์ห้องของคุณ</div>
+        <ul id="folder-list" class="folder-list"></ul>
+      </aside>
+      <div class="drive-frame">
+        <div id="gallery-pane" class="gallery-pane">
+          <div id="gallery-status" class="gallery-status">กำลังโหลดรายการ...</div>
+          <div id="gallery-grid" class="gallery-grid"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Lightbox Modal for Zooming Photos, Watching Videos, and Downloading -->
+  <div id="media-modal" class="media-modal" hidden aria-modal="true" role="dialog">
+    <div class="modal-topbar">
+      <div class="modal-title-wrap">
+        <span id="modal-badge" class="modal-kind-badge">รูปภาพ</span>
+        <span id="modal-filename" class="modal-filename"></span>
+        <span id="modal-counter" class="modal-counter"></span>
+      </div>
+      <div class="modal-tools">
+        <div id="zoom-controls" class="zoom-controls">
+          <button type="button" id="zoom-out" class="tool-btn" title="ซูมออก (-)">−</button>
+          <span id="zoom-level" class="zoom-level">100%</span>
+          <button type="button" id="zoom-in" class="tool-btn" title="ซูมเข้า (+)">+</button>
+          <button type="button" id="zoom-reset" class="tool-btn" title="รีเซ็ตขนาด (0)">รีเซ็ต</button>
+        </div>
+        <button type="button" id="modal-download" class="tool-btn primary">⬇ ดาวน์โหลด</button>
+        <button type="button" id="modal-close" class="tool-btn close-btn" title="ปิด (Esc)">✕</button>
+      </div>
+    </div>
+
+    <button type="button" id="modal-prev" class="modal-nav prev" title="ก่อนหน้า (←)">‹</button>
+    <div id="modal-stage" class="modal-stage">
+      <div id="modal-loading" class="modal-loading" hidden>กำลังโหลดไฟล์ความละเอียดเต็ม...</div>
+      <img id="modal-img" class="modal-img" alt="" draggable="false" hidden>
+      <div id="modal-video-wrap" class="modal-video-wrap" hidden>
+        <video id="modal-video-player" controls playsinline></video>
+      </div>
+    </div>
+    <button type="button" id="modal-next" class="modal-nav next" title="ถัดไป (→)">›</button>
+  </div>
+
+  <!-- In-page Upload Modal -->
+  <div id="upload-modal" class="upload-modal" hidden aria-modal="true" role="dialog">
+    <div class="upload-card">
+      <div class="upload-head">
+        <div>
+          <h2>เพิ่มรูปภาพ / วิดีโอ</h2>
+          <p class="upload-sub">อัปโหลดเข้าห้อง <span id="upload-target-badge" class="folder-badge"></span></p>
+        </div>
+        <button type="button" id="upload-close" class="tool-btn close-btn" title="ปิด">✕</button>
+      </div>
+
+      <select id="upload-folder-select" class="upload-select" hidden></select>
+
+      <label id="upload-dropzone" class="upload-dropzone">
+        <input id="upload-input" type="file" accept="image/*,video/*" multiple hidden>
+        <div class="drop-icon">＋</div>
+        <div class="drop-title">ลากรูปหรือคลิปมาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</div>
+        <div class="drop-hint">รองรับ JPG, PNG, WEBP, GIF, MP4, MOV (เลือกหลายไฟล์พร้อมกันได้)</div>
+      </label>
+
+      <ul id="upload-queue" class="upload-queue"></ul>
+
+      <div id="upload-msg" class="upload-msg" hidden></div>
+
+      <div class="upload-foot">
+        <div class="upload-foot-right">
+          <button type="button" id="upload-cancel" class="btn ghost">ยกเลิก</button>
+          <button type="button" id="upload-submit" class="btn" disabled>เริ่มอัปโหลด</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="m6_students.js"></script>
+  <script src="script.js"></script>
+</body>
+
+</html>

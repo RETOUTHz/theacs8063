@@ -1,0 +1,964 @@
+// ===== Background gallery (images from /pic folder) =====
+const DEFAULT_PIC_IMAGES = [
+  'pic/603861341_1312217874269785_6791339167355319690_n.jpg',
+  'pic/754159985_1730769968134744_1833868514394885317_n.jpg',
+  'pic/829226289_2152147888986242_6480014657945335275_n.jpg',
+];
+const ROWS = 9, PER_ROW = 10;
+const tilt = document.getElementById('tilt');
+
+function buildBackgroundGallery(pool) {
+  if (!tilt || !pool.length) return;
+  tilt.innerHTML = '';
+  for (let r = 0; r < ROWS; r++) {
+    // Offset each row so adjacent rows don't align the exact same photo vertically
+    const urls = Array.from({ length: PER_ROW }, (_, c) => pool[(c + r * 2) % pool.length]);
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.style.marginLeft = (-(r * 120)) + 'px';
+    [...urls, ...urls].forEach(u => {
+      const img = new Image();
+      img.src = u;
+      img.alt = '';
+      img.onerror = () => { img.style.visibility = 'hidden'; };
+      row.appendChild(img);
+    });
+    tilt.appendChild(row);
+  }
+}
+
+buildBackgroundGallery(DEFAULT_PIC_IMAGES);
+
+// Auto-discover any newly added photos in /pic when served over HTTP (Vercel, server.py, or directory listing)
+if (location.protocol.startsWith('http')) {
+  fetch('/api/pics')
+    .then(r => (r.ok ? r.json() : Promise.reject()))
+    .then(data => {
+      if (data && Array.isArray(data.images) && data.images.length) {
+        const same = data.images.length === DEFAULT_PIC_IMAGES.length &&
+          data.images.every((v, i) => v === DEFAULT_PIC_IMAGES[i]);
+        if (!same) buildBackgroundGallery(data.images);
+      }
+    })
+    .catch(() => {
+      // Fallback: try parsing directory index of /pic/ (e.g. VS Code Live Server / python -m http.server)
+      fetch('pic/')
+        .then(r => (r.ok ? r.text() : Promise.reject()))
+        .then(html => {
+          const matches = [...html.matchAll(/href=["']([^"'?#]+\.(?:jpe?g|png|webp|gif|avif|bmp))["']/gi)]
+            .map(m => m[1].replace(/^\.?\//, ''))
+            .map(p => (p.startsWith('pic/') || p.startsWith('/pic/') ? p.replace(/^\//, '') : `pic/${p}`));
+          const uniq = [...new Set(matches)];
+          if (uniq.length && uniq.length !== DEFAULT_PIC_IMAGES.length) {
+            buildBackgroundGallery(uniq);
+          }
+        })
+        .catch(() => {});
+    });
+}
+
+// Countdown to 12 Feb 2570 (2027) 12:00, Thailand time (per-digit slide-down transition)
+const TARGET = new Date('2027-02-12T12:00:00+07:00').getTime();
+const pad = n => String(n).padStart(2, '0');
+
+function setRollingNumber(el, nextStr) {
+  if (!el) return;
+  const prevStr = el.dataset.val || '';
+  if (prevStr === nextStr) return;
+  el.dataset.val = nextStr;
+
+  // Rebuild slots if digit count changed (e.g. first render or 100 -> 99 days)
+  const slots = el.querySelectorAll('.digit-slot');
+  if (!prevStr || slots.length !== nextStr.length) {
+    el.innerHTML = '';
+    for (const ch of nextStr) {
+      const slot = document.createElement('span');
+      slot.className = 'digit-slot';
+      slot.dataset.ch = ch;
+      const cur = document.createElement('span');
+      cur.className = 'digit-cur';
+      cur.textContent = ch;
+      slot.appendChild(cur);
+      el.appendChild(slot);
+    }
+    return;
+  }
+
+  // Animate only the digits that actually changed
+  [...nextStr].forEach((ch, i) => {
+    const slot = slots[i];
+    const oldCh = slot.dataset.ch;
+    if (oldCh === ch) return;
+    slot.dataset.ch = ch;
+
+    slot.innerHTML = '';
+    const incoming = document.createElement('span');
+    incoming.className = 'digit-in';
+    incoming.textContent = ch;
+
+    const outgoing = document.createElement('span');
+    outgoing.className = 'digit-out';
+    outgoing.textContent = oldCh;
+
+    slot.append(incoming, outgoing);
+    incoming.addEventListener('animationend', () => {
+      incoming.className = 'digit-cur';
+      outgoing.remove();
+    }, { once: true });
+  });
+}
+
+function tick() {
+  const dEl = document.getElementById('d');
+  if (!dEl) return;
+  let diff = Math.max(0, TARGET - Date.now());
+  const d = Math.floor(diff / 864e5); diff %= 864e5;
+  const h = Math.floor(diff / 36e5);  diff %= 36e5;
+  const m = Math.floor(diff / 6e4);   diff %= 6e4;
+  const s = Math.floor(diff / 1e3);
+  setRollingNumber(dEl, pad(d));
+  setRollingNumber(document.getElementById('h'), pad(h));
+  setRollingNumber(document.getElementById('m'), pad(m));
+  setRollingNumber(document.getElementById('s'), pad(s));
+}
+tick();
+setInterval(tick, 1000);
+
+// ===== Photo page: Private Google Drive via Google Apps Script (List + View + Zoom + Video + Download + Upload) =====
+// วาง URL เว็บแอป Google Apps Script (ที่ลงท้ายด้วย /exec) ตรงนี้ที่เดียว ไม่ต้องเปิดแชร์โฟลเดอร์ Drive เป็นสาธารณะ:
+const DRIVE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyIzgH31ZzTtiBYAagfv-n2yLDne61OdPjRBPijLLA216QL40-ic675Up6RxOjyFQXJeg/exec';
+
+const folderList = document.getElementById('folder-list');
+if (folderList) {
+  const authGate = document.getElementById('auth-gate');
+  const authForm = document.getElementById('auth-form');
+  const studentIdInput = document.getElementById('student-id-input');
+  const authError = document.getElementById('auth-error');
+  const photoApp = document.getElementById('photo-app');
+  const studentChip = document.getElementById('student-chip');
+  const logoutBtn = document.getElementById('btn-logout');
+
+  const galleryPane = document.getElementById('gallery-pane');
+  const galleryStatus = document.getElementById('gallery-status');
+  const galleryGrid = document.getElementById('gallery-grid');
+  const uploadBtn = document.getElementById('btn-upload');
+  const refreshBtn = document.getElementById('btn-refresh');
+  const backBtn = document.getElementById('btn-back-folder');
+  const badge = document.getElementById('current-folder-name');
+
+  // Lightbox elements
+  const modal = document.getElementById('media-modal');
+  const modalBadge = document.getElementById('modal-badge');
+  const modalFilename = document.getElementById('modal-filename');
+  const modalCounter = document.getElementById('modal-counter');
+  const modalLoading = document.getElementById('modal-loading');
+  const modalImg = document.getElementById('modal-img');
+  const modalVideoWrap = document.getElementById('modal-video-wrap');
+  const modalVideoPlayer = document.getElementById('modal-video-player');
+  const modalStage = document.getElementById('modal-stage');
+  const modalDownload = document.getElementById('modal-download');
+  const modalClose = document.getElementById('modal-close');
+  const modalPrev = document.getElementById('modal-prev');
+  const modalNext = document.getElementById('modal-next');
+  const zoomControls = document.getElementById('zoom-controls');
+  const zoomInBtn = document.getElementById('zoom-in');
+  const zoomOutBtn = document.getElementById('zoom-out');
+  const zoomResetBtn = document.getElementById('zoom-reset');
+  const zoomLevelEl = document.getElementById('zoom-level');
+
+  const blobCache = new Map(); // fileId -> { url, name, mimeType }
+
+  let currentFolderId = '';
+  let currentFolderName = '';
+  let folderStack = []; // for nested subfolders inside a selected sidebar folder
+  let mediaItems = [];  // non-folder items currently displayed
+  let activeIndex = -1;
+
+  // Zoom & Pan state
+  let scale = 1, panX = 0, panY = 0;
+  let isDragging = false, startX = 0, startY = 0;
+
+  function applyTransform() {
+    modalImg.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+    zoomLevelEl.textContent = `${Math.round(scale * 100)}%`;
+  }
+
+  function resetZoom() {
+    scale = 1; panX = 0; panY = 0;
+    applyTransform();
+  }
+
+  function zoomBy(delta) {
+    const next = Math.min(5, Math.max(0.5, +(scale + delta).toFixed(2)));
+    scale = next;
+    if (scale <= 1) { panX = 0; panY = 0; }
+    applyTransform();
+  }
+
+  function updateHeaderLinks(id, label) {
+    if (badge) badge.textContent = label;
+    if (backBtn) backBtn.hidden = folderStack.length === 0;
+  }
+
+  const clientCache = new Map(); // folderId -> { ts, items }
+
+  function decodeHtml(s) {
+    const txt = document.createElement('textarea');
+    txt.innerHTML = s;
+    return txt.value;
+  }
+
+  function parseDriveEmbedHtml(html) {
+    const items = [];
+    const parts = html.split('<div class="flip-entry"');
+    for (let i = 1; i < parts.length; i++) {
+      const chunk = parts[i];
+      const idMatch = chunk.match(/id="entry-([^"]+)"/);
+      if (!idMatch) continue;
+      const id = idMatch[1];
+
+      const hrefMatch = chunk.match(/<a href="([^"]+)"/);
+      const href = hrefMatch ? decodeHtml(hrefMatch[1]) : '';
+      const isFolder = href.includes('/drive/folders/');
+
+      const titleMatch = chunk.match(/<div class="flip-entry-title">([\s\S]*?)<\/div>/);
+      const name = titleMatch ? decodeHtml(titleMatch[1].trim()) : id;
+
+      const iconMatch = chunk.match(/flip-entry-list-icon"><img src="([^"]+)"/);
+      const iconUrl = iconMatch ? decodeHtml(iconMatch[1]) : '';
+
+      let kind = 'file';
+      const probe = `${iconUrl} ${name}`;
+      if (isFolder) kind = 'folder';
+      else if (/\/type\/video\/|\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(probe)) kind = 'video';
+      else if (/\/type\/image\/|\.(jpe?g|png|gif|webp|heic|bmp|avif)$/i.test(probe)) kind = 'image';
+
+      items.push({ id, name, kind });
+    }
+    return items;
+  }
+
+  const rootBtn = folderList.querySelector('.folder-btn');
+  const ROOT_FOLDER_ID = rootBtn ? rootBtn.dataset.id : '';
+
+  function syncUploadDropdown() {
+    if (!uploadFolderSelect) return;
+    const prev = uploadFolderSelect.value;
+    uploadFolderSelect.innerHTML = '';
+    [...folderList.querySelectorAll('.folder-btn')].forEach(btn => {
+      const opt = document.createElement('option');
+      opt.value = btn.dataset.id;
+      opt.textContent = btn.textContent.trim();
+      uploadFolderSelect.appendChild(opt);
+    });
+    if (prev && [...uploadFolderSelect.options].some(o => o.value === prev)) {
+      uploadFolderSelect.value = prev;
+    } else if (currentFolderId && [...uploadFolderSelect.options].some(o => o.value === currentFolderId)) {
+      uploadFolderSelect.value = currentFolderId;
+    }
+    const sel = uploadFolderSelect.options[uploadFolderSelect.selectedIndex];
+    if (sel && uploadTargetBadge) uploadTargetBadge.textContent = sel.textContent;
+  }
+
+  function populateSidebarSubfolders(subfolders) {
+    // Keep only the first root button ("ทั้งหมด"), then append live subfolders from Google Drive
+    const firstLi = folderList.querySelector('li');
+    folderList.innerHTML = '';
+    if (firstLi) folderList.appendChild(firstLi);
+
+    const sorted = [...subfolders].sort((a, b) => {
+      const rank = (name) => {
+        if (name === 'ภาพรวม') return 0;
+        if (/^\d+\/\d+$/.test(name)) return 1; // 6/1 .. 6/9
+        return 2; // 6IS, 6IB, etc.
+      };
+      const ra = rank(a.name), rb = rank(b.name);
+      if (ra !== rb) return ra - rb;
+      if (a.name === '6IS' && b.name === '6IB') return -1;
+      if (a.name === '6IB' && b.name === '6IS') return 1;
+      return a.name.localeCompare(b.name, 'th', { numeric: true });
+    });
+
+    sorted.forEach(folder => {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'folder-btn' + (folder.id === currentFolderId ? ' active' : '');
+      btn.dataset.id = folder.id;
+      btn.textContent = folder.name;
+      li.appendChild(btn);
+      folderList.appendChild(li);
+    });
+    syncUploadDropdown();
+  }
+
+  function base64ToBlobUrl(base64, mimeType) {
+    const bin = atob(base64);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+    return URL.createObjectURL(blob);
+  }
+
+  async function fetchPrivateMediaBlob(item, mode = 'view') {
+    const cached = blobCache.get(item.id);
+    if (cached) return cached;
+
+    const endpoint = DRIVE_SCRIPT_URL.trim();
+    if (!endpoint) throw new Error('NO_SCRIPT_URL');
+
+    const url = `${endpoint}${endpoint.includes('?') ? '&' : '?'}action=media&id=${encodeURIComponent(item.id)}&mode=${mode}`;
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    if (!data || !data.ok || !data.data) {
+      throw new Error((data && data.error) || 'โหลดไฟล์ไม่สำเร็จ');
+    }
+    const objUrl = base64ToBlobUrl(data.data, data.mimeType || item.mimeType);
+    const entry = { url: objUrl, name: data.name || item.name, mimeType: data.mimeType || item.mimeType };
+    blobCache.set(item.id, entry);
+    return entry;
+  }
+
+  async function triggerDownload(item, btnEl) {
+    const endpoint = DRIVE_SCRIPT_URL.trim();
+    if (!endpoint) {
+      window.open(`https://drive.google.com/uc?export=download&id=${item.id}`, '_blank', 'noopener');
+      return;
+    }
+    const prevText = btnEl ? btnEl.textContent : '';
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = '…'; }
+    try {
+      const entry = await fetchPrivateMediaBlob(item, 'full');
+      const a = document.createElement('a');
+      a.href = entry.url;
+      a.download = entry.name || item.name || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (err) {
+      alert(`ดาวน์โหลดไม่สำเร็จ: ${err.message || err}`);
+    } finally {
+      if (btnEl) { btnEl.disabled = false; btnEl.textContent = prevText; }
+    }
+  }
+
+  async function fetchFolderItems(folderId, force = false) {
+    const cached = clientCache.get(folderId);
+    if (!force && cached && Date.now() - cached.ts < 60000) {
+      return cached.items;
+    }
+
+    const endpoint = DRIVE_SCRIPT_URL.trim();
+    if (endpoint) {
+      const url = `${endpoint}${endpoint.includes('?') ? '&' : '?'}action=list&folderId=${encodeURIComponent(folderId)}${force ? `&_=${Date.now()}` : ''}`;
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`Script HTTP ${r.status}`);
+      const data = await r.json();
+      if (!data || !data.ok || !Array.isArray(data.items)) {
+        throw new Error((data && data.error) || 'Script error');
+      }
+      clientCache.set(folderId, { ts: Date.now(), items: data.items });
+      return data.items;
+    }
+
+    // If DRIVE_SCRIPT_URL is not configured yet, check if folder happens to be public; otherwise prompt to set DRIVE_SCRIPT_URL
+    const err = new Error('NO_SCRIPT_URL');
+    err.code = 'NO_SCRIPT_URL';
+    throw err;
+  }
+
+  function renderItems(items) {
+    galleryGrid.innerHTML = '';
+    const folders = items
+      .filter(it => it.kind === 'folder')
+      .sort((a, b) => {
+        const rank = (name) => name === 'ภาพรวม' ? 0 : (/^\d+\/\d+$/.test(name) ? 1 : 2);
+        const ra = rank(a.name), rb = rank(b.name);
+        if (ra !== rb) return ra - rb;
+        if (a.name === '6IS' && b.name === '6IB') return -1;
+        if (a.name === '6IB' && b.name === '6IS') return 1;
+        return a.name.localeCompare(b.name, 'th', { numeric: true });
+      });
+    mediaItems = items.filter(it => it.kind !== 'folder');
+
+    if (!items.length) {
+      galleryStatus.hidden = false;
+      galleryStatus.textContent = 'ยังไม่มีรูปหรือคลิปในโฟลเดอร์นี้ — กดปุ่ม "+ เพิ่มรูป / คลิป" ด้านบนเพื่ออัปโหลดได้เลย';
+      return;
+    }
+    galleryStatus.hidden = true;
+
+    // Render subfolder cards first
+    folders.forEach(folder => {
+      const card = document.createElement('div');
+      card.className = 'media-card is-folder';
+      card.innerHTML = `
+        <div class="media-thumb-wrap">
+          <svg class="folder-icon-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/>
+          </svg>
+        </div>
+        <div class="media-meta">
+          <span class="media-name"></span>
+        </div>`;
+      card.querySelector('.media-name').textContent = folder.name;
+      card.addEventListener('click', () => {
+        // If matching button exists in sidebar, activate it; otherwise push to stack
+        const matchBtn = [...folderList.querySelectorAll('.folder-btn')].find(b => b.dataset.id === folder.id);
+        if (matchBtn) {
+          matchBtn.click();
+        } else {
+          folderStack.push({ id: currentFolderId, name: currentFolderName });
+          loadFolder(folder.id, folder.name);
+        }
+      });
+      galleryGrid.appendChild(card);
+    });
+
+    // Render image / video / file cards
+    mediaItems.forEach((item, idx) => {
+      const isVideo = item.kind === 'video';
+      const card = document.createElement('div');
+      card.className = 'media-card';
+      card.innerHTML = `
+        <div class="media-thumb-wrap">
+          <img alt="">
+          ${isVideo ? '<div class="video-play-badge"><span>▶</span></div><span class="kind-pill video">วิดีโอ</span>' : '<span class="kind-pill">รูปภาพ</span>'}
+          <div class="card-actions">
+            <button type="button" class="card-action-btn act-view" title="${isVideo ? 'เล่นคลิป' : 'ดูขยาย'}">${isVideo ? '▶' : '🔍'}</button>
+            <button type="button" class="card-action-btn act-dl" title="ดาวน์โหลด">⬇</button>
+          </div>
+        </div>
+        <div class="media-meta">
+          <span class="media-name"></span>
+        </div>`;
+      const img = card.querySelector('img');
+      if (item.thumb) {
+        img.src = item.thumb;
+      } else {
+        img.style.opacity = '0';
+      }
+      img.alt = item.name;
+      card.querySelector('.media-name').textContent = item.name;
+
+      const dl = card.querySelector('.act-dl');
+      dl.addEventListener('click', e => {
+        e.stopPropagation();
+        triggerDownload(item, dl);
+      });
+
+      card.addEventListener('click', () => openLightbox(idx));
+      galleryGrid.appendChild(card);
+    });
+  }
+
+  let loadSeq = 0;
+
+  async function loadFolder(folderId, label, force = false) {
+    const seq = ++loadSeq;
+    currentFolderId = folderId;
+    currentFolderName = label;
+    updateHeaderLinks(folderId, label);
+
+    galleryPane.hidden = false;
+    galleryGrid.innerHTML = '';
+    galleryStatus.hidden = false;
+    galleryStatus.textContent = 'กำลังโหลดรูปและคลิป...';
+
+    try {
+      const items = await fetchFolderItems(folderId, force);
+      if (seq !== loadSeq) return;
+      renderItems(items);
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      galleryStatus.hidden = false;
+      if (err && (err.code === 'NO_SCRIPT_URL' || err.message === 'NO_SCRIPT_URL')) {
+        galleryStatus.innerHTML = 'กรุณาใส่ URL ของ Google Apps Script ลงในตัวแปร <b>DRIVE_SCRIPT_URL</b> ในไฟล์ <b>script.js</b> (บรรทัดที่ 47)';
+      } else {
+        galleryStatus.innerHTML = `โหลดรายการไม่สำเร็จ (${(err && err.message) || 'เกิดข้อผิดพลาด'}) กรุณากดปุ่ม <b>รีเฟรช</b> ด้านบนอีกครั้ง`;
+      }
+    }
+  }
+
+  // ===== LightboxViewer =====
+  let viewSeq = 0;
+
+  async function openLightbox(index) {
+    if (index < 0 || index >= mediaItems.length) return;
+    const seq = ++viewSeq;
+    activeIndex = index;
+    const item = mediaItems[index];
+    const isVideo = item.kind === 'video';
+
+    modal.hidden = false;
+    modalFilename.textContent = item.name;
+    modalCounter.textContent = `(${index + 1} / ${mediaItems.length})`;
+    modalBadge.textContent = isVideo ? 'วิดีโอ' : 'รูปภาพ';
+    modalPrev.hidden = mediaItems.length <= 1;
+    modalNext.hidden = mediaItems.length <= 1;
+
+    if (modalVideoPlayer) {
+      modalVideoPlayer.pause();
+      modalVideoPlayer.removeAttribute('src');
+      modalVideoPlayer.load();
+    }
+
+    if (isVideo) {
+      modalImg.hidden = true;
+      modalImg.src = '';
+      zoomControls.hidden = true;
+      modalVideoWrap.hidden = false;
+      if (modalLoading) {
+        modalLoading.hidden = false;
+        modalLoading.textContent = 'กำลังโหลดวิดีโอ...';
+      }
+      try {
+        const entry = await fetchPrivateMediaBlob(item, 'view');
+        if (seq !== viewSeq) return;
+        if (modalLoading) modalLoading.hidden = true;
+        modalVideoPlayer.src = entry.url;
+        modalVideoPlayer.play().catch(() => {});
+      } catch (err) {
+        if (seq !== viewSeq) return;
+        if (modalLoading) modalLoading.textContent = `โหลดวิดีโอไม่สำเร็จ: ${err.message || err}`;
+      }
+    } else {
+      modalVideoWrap.hidden = true;
+      zoomControls.hidden = false;
+      modalImg.hidden = false;
+      resetZoom();
+      // Show quick thumbnail immediately while loading full-resolution image
+      modalImg.src = item.thumb || '';
+      modalImg.alt = item.name;
+      if (modalLoading) {
+        modalLoading.hidden = false;
+        modalLoading.textContent = 'กำลังโหลดภาพความละเอียดเต็ม...';
+      }
+      try {
+        const entry = await fetchPrivateMediaBlob(item, 'view');
+        if (seq !== viewSeq) return;
+        modalImg.src = entry.url;
+        if (modalLoading) modalLoading.hidden = true;
+      } catch (err) {
+        if (seq !== viewSeq) return;
+        if (modalLoading) modalLoading.textContent = `โหลดภาพไม่สำเร็จ: ${err.message || err}`;
+      }
+    }
+  }
+
+  function closeLightbox() {
+    viewSeq++;
+    modal.hidden = true;
+    if (modalLoading) modalLoading.hidden = true;
+    if (modalVideoPlayer) {
+      modalVideoPlayer.pause();
+      modalVideoPlayer.removeAttribute('src');
+      modalVideoPlayer.load();
+    }
+    modalImg.src = '';
+    activeIndex = -1;
+  }
+
+  modalDownload.addEventListener('click', () => {
+    if (activeIndex >= 0 && mediaItems[activeIndex]) {
+      triggerDownload(mediaItems[activeIndex], modalDownload);
+    }
+  });
+
+  function stepLightbox(dir) {
+    if (!mediaItems.length) return;
+    const next = (activeIndex + dir + mediaItems.length) % mediaItems.length;
+    openLightbox(next);
+  }
+
+  modalClose.addEventListener('click', closeLightbox);
+  modalPrev.addEventListener('click', () => stepLightbox(-1));
+  modalNext.addEventListener('click', () => stepLightbox(1));
+  modalStage.addEventListener('click', (e) => {
+    if (e.target === modalStage) closeLightbox();
+  });
+
+  // Zoom buttons, mouse wheel & double-click
+  zoomInBtn.addEventListener('click', () => zoomBy(0.35));
+  zoomOutBtn.addEventListener('click', () => zoomBy(-0.35));
+  zoomResetBtn.addEventListener('click', resetZoom);
+
+  modalStage.addEventListener('wheel', (e) => {
+    if (modal.hidden || modalImg.hidden) return;
+    e.preventDefault();
+    zoomBy(e.deltaY < 0 ? 0.2 : -0.2);
+  }, { passive: false });
+
+  modalImg.addEventListener('dblclick', () => {
+    if (scale > 1) resetZoom();
+    else { scale = 2.2; applyTransform(); }
+  });
+
+  // Drag to pan when zoomed
+  modalImg.addEventListener('pointerdown', (e) => {
+    if (scale <= 1) return;
+    isDragging = true;
+    startX = e.clientX - panX;
+    startY = e.clientY - panY;
+    modalImg.classList.add('dragging');
+    modalImg.setPointerCapture(e.pointerId);
+  });
+  modalImg.addEventListener('pointermove', (e) => {
+    if (!isDragging) return;
+    panX = e.clientX - startX;
+    panY = e.clientY - startY;
+    applyTransform();
+  });
+  const endDrag = () => {
+    isDragging = false;
+    modalImg.classList.remove('dragging');
+  };
+  modalImg.addEventListener('pointerup', endDrag);
+  modalImg.addEventListener('pointercancel', endDrag);
+
+  // Keyboard shortcuts
+  document.addEventListener('keydown', (e) => {
+    if (modal.hidden) return;
+    if (e.key === 'Escape') closeLightbox();
+    else if (e.key === 'ArrowLeft') stepLightbox(-1);
+    else if (e.key === 'ArrowRight') stepLightbox(1);
+    else if (!modalImg.hidden && (e.key === '+' || e.key === '=')) zoomBy(0.35);
+    else if (!modalImg.hidden && e.key === '-') zoomBy(-0.35);
+    else if (!modalImg.hidden && e.key === '0') resetZoom();
+  });
+
+  // Sidebar folder clicks
+  folderList.addEventListener('click', (e) => {
+    const btn = e.target.closest('.folder-btn');
+    if (!btn) return;
+    folderList.querySelectorAll('.folder-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    folderStack = [];
+    loadFolder(btn.dataset.id, btn.textContent.trim());
+  });
+
+  if (backBtn) {
+    backBtn.addEventListener('click', () => {
+      const prev = folderStack.pop();
+      if (prev) loadFolder(prev.id, prev.name);
+    });
+  }
+
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', () => {
+      if (currentFolderId) loadFolder(currentFolderId, currentFolderName, true);
+    });
+  }
+
+  // ===== In-page Upload Modal =====
+  const uploadModal = document.getElementById('upload-modal');
+  const uploadClose = document.getElementById('upload-close');
+  const uploadCancel = document.getElementById('upload-cancel');
+  const uploadSubmit = document.getElementById('upload-submit');
+  const uploadInput = document.getElementById('upload-input');
+  const uploadDropzone = document.getElementById('upload-dropzone');
+  const uploadQueueEl = document.getElementById('upload-queue');
+  const uploadFolderSelect = document.getElementById('upload-folder-select');
+  const uploadTargetBadge = document.getElementById('upload-target-badge');
+  const uploadMsg = document.getElementById('upload-msg');
+
+  let queuedFiles = [];
+  let isUploading = false;
+
+  function showUploadMsg(text, type = '') {
+    if (!uploadMsg) return;
+    if (!text) { uploadMsg.hidden = true; uploadMsg.textContent = ''; return; }
+    uploadMsg.hidden = false;
+    uploadMsg.className = `upload-msg${type ? ' ' + type : ''}`;
+    uploadMsg.textContent = text;
+  }
+
+  function formatBytes(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1048576).toFixed(1)} MB`;
+  }
+
+  // Populate folder dropdown from sidebar buttons
+  if (uploadFolderSelect) {
+    syncUploadDropdown();
+    uploadFolderSelect.addEventListener('change', () => {
+      const sel = uploadFolderSelect.options[uploadFolderSelect.selectedIndex];
+      if (sel && uploadTargetBadge) uploadTargetBadge.textContent = sel.textContent;
+    });
+  }
+
+  function renderQueue() {
+    uploadQueueEl.innerHTML = '';
+    queuedFiles.forEach((entry, idx) => {
+      const li = document.createElement('li');
+      li.className = 'queue-item';
+      const isVid = entry.file.type.startsWith('video/');
+      li.innerHTML = `
+        <div class="queue-thumb">${isVid ? '▶' : ''}</div>
+        <div class="queue-info">
+          <div class="queue-name"></div>
+          <div class="queue-meta"><span>${formatBytes(entry.file.size)}</span><span>${isVid ? 'วิดีโอ' : 'รูปภาพ'}</span></div>
+        </div>
+        <span class="queue-status ${entry.state || ''}">${entry.statusText || 'พร้อมอัปโหลด'}</span>
+        ${isUploading ? '' : '<button type="button" class="queue-remove" title="เอาออก">✕</button>'}`;
+      li.querySelector('.queue-name').textContent = entry.file.name;
+      if (!isVid && entry.previewUrl) {
+        const img = document.createElement('img');
+        img.src = entry.previewUrl;
+        img.className = 'queue-thumb';
+        li.querySelector('.queue-thumb').replaceWith(img);
+      }
+      const rm = li.querySelector('.queue-remove');
+      if (rm) {
+        rm.addEventListener('click', () => {
+          if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+          queuedFiles.splice(idx, 1);
+          renderQueue();
+        });
+      }
+      uploadQueueEl.appendChild(li);
+    });
+    uploadSubmit.disabled = isUploading || queuedFiles.length === 0;
+  }
+
+  function addFilesToQueue(fileList) {
+    showUploadMsg('');
+    [...fileList].forEach(file => {
+      if (!/^(image|video)\//i.test(file.type)) return;
+      const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
+      queuedFiles.push({ file, previewUrl, state: '', statusText: 'พร้อมอัปโหลด' });
+    });
+    renderQueue();
+  }
+
+  function openUploadModal() {
+    if (!uploadModal) return;
+    uploadModal.hidden = false;
+    showUploadMsg('');
+    if (uploadFolderSelect && currentFolderId) {
+      const hasOpt = [...uploadFolderSelect.options].some(o => o.value === currentFolderId);
+      if (hasOpt) uploadFolderSelect.value = currentFolderId;
+      const sel = uploadFolderSelect.options[uploadFolderSelect.selectedIndex];
+      if (sel && uploadTargetBadge) uploadTargetBadge.textContent = sel.textContent;
+    }
+  }
+
+  function closeUploadModal() {
+    if (!uploadModal || isUploading) return;
+    uploadModal.hidden = true;
+  }
+
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || '');
+        const comma = res.indexOf(',');
+        resolve(comma >= 0 ? res.slice(comma + 1) : res);
+      };
+      reader.onerror = () => reject(reader.error || new Error('อ่านไฟล์ไม่สำเร็จ'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function uploadSingleFile(endpoint, folderId, file) {
+    const base64 = await fileToBase64(file);
+    const payload = JSON.stringify({
+      folderId,
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      data: base64,
+    });
+    // Use text/plain to avoid CORS preflight rejection on Google Apps Script Web Apps
+    const r = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: payload,
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    if (!data || !data.ok) throw new Error((data && data.error) || 'อัปโหลดไม่สำเร็จ');
+    return data;
+  }
+
+  async function startUploadAll() {
+    const endpoint = DRIVE_SCRIPT_URL.trim();
+    if (!endpoint) {
+      showUploadMsg('ยังไม่ได้ตั้งค่า DRIVE_SCRIPT_URL ในไฟล์ script.js', 'err');
+      return;
+    }
+    if (!queuedFiles.length || isUploading) return;
+
+    const targetFolderId = uploadFolderSelect ? uploadFolderSelect.value : currentFolderId;
+    isUploading = true;
+    uploadSubmit.textContent = 'กำลังอัปโหลด...';
+    renderQueue();
+    showUploadMsg('');
+
+    let okCount = 0;
+    for (const entry of queuedFiles) {
+      if (entry.state === 'ok') { okCount++; continue; }
+      entry.state = 'run';
+      entry.statusText = 'กำลังอัปโหลด...';
+      renderQueue();
+      try {
+        await uploadSingleFile(endpoint, targetFolderId, entry.file);
+        entry.state = 'ok';
+        entry.statusText = 'สำเร็จ ✓';
+        okCount++;
+      } catch (err) {
+        entry.state = 'err';
+        entry.statusText = 'ล้มเหลว';
+        showUploadMsg(`อัปโหลด "${entry.file.name}" ไม่สำเร็จ: ${err.message || err}`, 'err');
+      }
+      renderQueue();
+    }
+
+    isUploading = false;
+    uploadSubmit.textContent = 'เริ่มอัปโหลด';
+    renderQueue();
+
+    if (okCount === queuedFiles.length) {
+      showUploadMsg(`อัปโหลดสำเร็จทั้งหมด ${okCount} ไฟล์! กำลังอัปเดตแกลเลอรี...`, 'ok');
+      queuedFiles.forEach(e => e.previewUrl && URL.revokeObjectURL(e.previewUrl));
+      queuedFiles = [];
+      renderQueue();
+      clientCache.delete(targetFolderId);
+      setTimeout(() => {
+        if (currentFolderId === targetFolderId) {
+          loadFolder(currentFolderId, currentFolderName, true);
+        }
+      }, 900);
+    }
+  }
+
+  if (uploadBtn) uploadBtn.addEventListener('click', openUploadModal);
+  if (uploadClose) uploadClose.addEventListener('click', closeUploadModal);
+  if (uploadCancel) uploadCancel.addEventListener('click', closeUploadModal);
+  if (uploadModal) {
+    uploadModal.addEventListener('click', (e) => {
+      if (e.target === uploadModal) closeUploadModal();
+    });
+  }
+  if (uploadInput) {
+    uploadInput.addEventListener('change', () => {
+      if (uploadInput.files && uploadInput.files.length) {
+        addFilesToQueue(uploadInput.files);
+        uploadInput.value = '';
+      }
+    });
+  }
+  if (uploadDropzone) {
+    ['dragenter', 'dragover'].forEach(ev => uploadDropzone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      uploadDropzone.classList.add('dragover');
+    }));
+    ['dragleave', 'drop'].forEach(ev => uploadDropzone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      uploadDropzone.classList.remove('dragover');
+    }));
+    uploadDropzone.addEventListener('drop', (e) => {
+      if (e.dataTransfer && e.dataTransfer.files) addFilesToQueue(e.dataTransfer.files);
+    });
+  }
+  if (uploadSubmit) uploadSubmit.addEventListener('click', startUploadAll);
+
+  // ===== M.6 Student ID Authentication (Room-locked) =====
+  const SESSION_KEY = 'theacs8063_m6_student_id';
+
+  function showAuthError(msg) {
+    if (!authError) return;
+    if (!msg) { authError.hidden = true; authError.textContent = ''; return; }
+    authError.hidden = false;
+    authError.textContent = msg;
+  }
+
+  function enterStudentRoom(sid, student) {
+    const folderId = (typeof M6_ROOM_FOLDERS !== 'undefined' && M6_ROOM_FOLDERS[student.folderKey]) || '';
+    if (!folderId) {
+      showAuthError(`ไม่พบโฟลเดอร์ของห้อง ${student.room}`);
+      return;
+    }
+
+    sessionStorage.setItem(SESSION_KEY, sid);
+    showAuthError('');
+
+    // Lock sidebar & upload dropdown strictly to this student's own room
+    folderList.innerHTML = '';
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'folder-btn active';
+    btn.dataset.id = folderId;
+    btn.textContent = student.room;
+    li.appendChild(btn);
+    folderList.appendChild(li);
+
+    folderStack = [];
+    currentFolderId = folderId;
+    currentFolderName = student.room;
+    syncUploadDropdown();
+
+    if (studentChip) {
+      studentChip.textContent = `${sid} · ${student.name} (${student.room})`;
+    }
+    if (authGate) authGate.hidden = true;
+    if (photoApp) photoApp.hidden = false;
+
+    loadFolder(folderId, student.room);
+  }
+
+  function logoutStudent() {
+    sessionStorage.removeItem(SESSION_KEY);
+    loadSeq++;
+    closeLightbox();
+    closeUploadModal();
+    folderList.innerHTML = '';
+    galleryGrid.innerHTML = '';
+    mediaItems = [];
+    currentFolderId = '';
+    currentFolderName = '';
+    if (photoApp) photoApp.hidden = true;
+    if (authGate) authGate.hidden = false;
+    if (studentIdInput) {
+      studentIdInput.value = '';
+      studentIdInput.focus();
+    }
+  }
+
+  if (authForm) {
+    authForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const sid = String(studentIdInput ? studentIdInput.value : '').trim();
+      if (!sid) {
+        showAuthError('กรุณากรอกเลขประจำตัวนักเรียน');
+        return;
+      }
+      if (typeof M6_STUDENTS === 'undefined') {
+        showAuthError('ไม่พบฐานข้อมูลนักเรียน ม.6 (m6_students.js)');
+        return;
+      }
+      const student = M6_STUDENTS[sid];
+      if (!student) {
+        showAuthError('ไม่พบเลขประจำตัวนี้ในระดับชั้น ม.6 (เข้าดูได้เฉพาะนักเรียน ม.6 เท่านั้น)');
+        return;
+      }
+      enterStudentRoom(sid, student);
+    });
+  }
+
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', logoutStudent);
+  }
+
+  // Restore session in current tab if already verified
+  const savedSid = sessionStorage.getItem(SESSION_KEY);
+  if (savedSid && typeof M6_STUDENTS !== 'undefined' && M6_STUDENTS[savedSid]) {
+    enterStudentRoom(savedSid, M6_STUDENTS[savedSid]);
+  } else if (studentIdInput) {
+    studentIdInput.focus();
+  }
+}

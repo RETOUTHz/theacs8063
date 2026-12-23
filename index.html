@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="th">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>THEACS8063</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="apple-touch-icon" href="favicon.png">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;500;700&family=Anton&family=Permanent+Marker&family=Sriracha&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <div class="stage">
+    <div class="tilt" id="tilt"></div>
+  </div>
+
+  <nav>
+    <span class="logo">8063</span>
+    <ul>
+      <li><a href="index.html" class="active">หน้าแรก</a></li>
+      <li><a href="https://acsproject-pi.vercel.app/tcas8063">มหาวิทยาลัย</a></li>
+      <li><a href="timeline.html">กำหนดการ</a></li>
+      <li><a href="photo.html">รูปภาพ</a></li>
+    </ul>
+  </nav>
+
+  <section class="hero">
+    <h1 id="countdown" aria-live="off">
+      <span class="unit"><b id="d">00</b><small>DAY</small></span>
+      <span class="sep">:</span>
+      <span class="unit"><b id="h">00</b><small>HOUR</small></span>
+      <span class="sep">:</span>
+      <span class="unit"><b id="m">00</b><small>MIN</small></span>
+      <span class="sep">:</span>
+      <span class="unit unit-sec"><b id="s">00</b><small>SEC</small><span class="countdown-label">LAST
+          CHAPTER!</span></span>
+    </h1>
+  </section>
+
+  <script src="script.js"></script>
+</body>
+
+</html>
