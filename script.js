@@ -327,8 +327,14 @@ if (folderList) {
       window.open(`https://drive.google.com/uc?export=download&id=${item.id}`, '_blank', 'noopener');
       return;
     }
-    const prevText = btnEl ? btnEl.textContent : '';
-    if (btnEl) { btnEl.disabled = true; btnEl.textContent = '…'; }
+    const prevHtml = btnEl ? btnEl.innerHTML : '';
+    const isModalBtn = btnEl && btnEl.id === 'modal-download';
+    const spinnerSvg = '<svg class="icon icon-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.classList.add('is-loading');
+      btnEl.innerHTML = isModalBtn ? `${spinnerSvg}กำลังโหลด...` : spinnerSvg;
+    }
     try {
       const entry = await fetchPrivateMediaBlob(item, 'full');
       const a = document.createElement('a');
@@ -340,7 +346,11 @@ if (folderList) {
     } catch (err) {
       alert(`ดาวน์โหลดไม่สำเร็จ: ${err.message || err}`);
     } finally {
-      if (btnEl) { btnEl.disabled = false; btnEl.textContent = prevText; }
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.classList.remove('is-loading');
+        btnEl.innerHTML = prevHtml;
+      }
     }
   }
 
@@ -422,13 +432,17 @@ if (folderList) {
       const isVideo = item.kind === 'video';
       const card = document.createElement('div');
       card.className = 'media-card';
+      const playIcon = '<svg class="icon-md" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+      const playIconSm = '<svg class="icon-sm" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+      const zoomIconSm = '<svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>';
+      const dlIconSm = '<svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>';
       card.innerHTML = `
         <div class="media-thumb-wrap">
           <img alt="">
-          ${isVideo ? '<div class="video-play-badge"><span>▶</span></div><span class="kind-pill video">วิดีโอ</span>' : '<span class="kind-pill">รูปภาพ</span>'}
+          ${isVideo ? `<div class="video-play-badge"><span>${playIcon}</span></div><span class="kind-pill video">วิดีโอ</span>` : '<span class="kind-pill">รูปภาพ</span>'}
           <div class="card-actions">
-            <button type="button" class="card-action-btn act-view" title="${isVideo ? 'เล่นคลิป' : 'ดูขยาย'}">${isVideo ? '▶' : '🔍'}</button>
-            <button type="button" class="card-action-btn act-dl" title="ดาวน์โหลด">⬇</button>
+            <button type="button" class="card-action-btn act-view" title="${isVideo ? 'เล่นคลิป' : 'ดูขยาย'}">${isVideo ? playIconSm : zoomIconSm}</button>
+            <button type="button" class="card-action-btn act-dl" title="ดาวน์โหลด">${dlIconSm}</button>
           </div>
         </div>
         <div class="media-meta">
@@ -696,14 +710,16 @@ if (folderList) {
       const li = document.createElement('li');
       li.className = 'queue-item';
       const isVid = entry.file.type.startsWith('video/');
+      const filmIcon = '<svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+      const closeIconSm = '<svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
       li.innerHTML = `
-        <div class="queue-thumb">${isVid ? '▶' : ''}</div>
+        <div class="queue-thumb">${isVid ? filmIcon : ''}</div>
         <div class="queue-info">
           <div class="queue-name"></div>
           <div class="queue-meta"><span>${formatBytes(entry.file.size)}</span><span>${isVid ? 'วิดีโอ' : 'รูปภาพ'}</span></div>
         </div>
         <span class="queue-status ${entry.state || ''}">${entry.statusText || 'พร้อมอัปโหลด'}</span>
-        ${isUploading ? '' : '<button type="button" class="queue-remove" title="เอาออก">✕</button>'}`;
+        ${isUploading ? '' : `<button type="button" class="queue-remove" title="เอาออก">${closeIconSm}</button>`}`;
       li.querySelector('.queue-name').textContent = entry.file.name;
       if (!isVid && entry.previewUrl) {
         const img = document.createElement('img');
@@ -807,7 +823,7 @@ if (folderList) {
       try {
         await uploadSingleFile(endpoint, targetFolderId, entry.file);
         entry.state = 'ok';
-        entry.statusText = 'สำเร็จ ✓';
+        entry.statusText = 'สำเร็จ';
         okCount++;
       } catch (err) {
         entry.state = 'err';
