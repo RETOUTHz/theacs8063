@@ -902,8 +902,24 @@ if (folderList) {
   }
   if (uploadSubmit) uploadSubmit.addEventListener('click', startUploadAll);
 
-  // ===== M.6 Student ID Authentication (Room-locked) =====
-  const SESSION_KEY = 'theacs8063_m6_student_id';
+  // ===== M.6 Student ID Authentication via Supabase (Room-locked) =====
+  const SUPABASE_URL = 'https://qoczomrlaxbmuvitnzul.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_MxKsP9IhyPRcYebvX-OR6Q_kuW8daom';
+  const M6_ROOM_FOLDERS = {
+    '6/1': '1ZvV02v3R4nFFMTey3D9W24qAoiMmdnJq',
+    '6/2': '139POnT9IrhQ4SDM1oFOrdtSD744XI8sb',
+    '6/3': '1mfRmawBULu1yyjgc7GT3ZV0dnOFIAdL9',
+    '6/4': '1uMR4Hsr_SaUTF3R2nPj7pVvxsQoxQzLs',
+    '6/5': '1xDkhT60LYcsnUOLo6-P83EPW4atofVZD',
+    '6/6': '1ILp5uqvZG8fNSHPh77f6-6mlVrjqh90e',
+    '6/7': '1OMNjEAUyZRt_9wvXZT9n9HNag7a8AxP2',
+    '6/8': '1vq_lbjSOd0rROjsNQlCyfJNJr2V5CzmM',
+    '6/9': '1YrN92ujf0PvgqsJZrAeEvtgOM9FuJyor',
+    '6IS': '1Xv3DXMxYkyaAU0XVAr-_CjGk4_L_jxhd',
+    '6IB': '1N1s3Op-qo1Il4N3yIEfDOSCnm6skrufY',
+  };
+  const SESSION_KEY = 'theacs8063_m6_student_session';
+  const authSubmitBtn = authForm ? authForm.querySelector('.auth-submit') : null;
 
   function showAuthError(msg) {
     if (!authError) return;
@@ -912,14 +928,40 @@ if (folderList) {
     authError.textContent = msg;
   }
 
+  async function lookupStudentFromSupabase(sid) {
+    const url = `${SUPABASE_URL}/rest/v1/students?student_id=eq.${encodeURIComponent(sid)}&select=student_id,name,student_class,student_no,folder_key&limit=1`;
+    const r = await fetch(url, {
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+      },
+    });
+    if (!r.ok) {
+      throw new Error(`Supabase HTTP ${r.status}`);
+    }
+    const rows = await r.json();
+    if (!Array.isArray(rows) || !rows.length) return null;
+    const row = rows[0];
+    const room = String(row.student_class || '').trim();
+    if (!room.startsWith('ม.6/')) return null;
+    const folderKey = String(row.folder_key || room.replace('ม.', '').replace('/', '')).trim();
+    return {
+      sid: String(row.student_id || sid).trim(),
+      name: String(row.name || '').trim(),
+      room,
+      folderKey,
+      no: row.student_no,
+    };
+  }
+
   function enterStudentRoom(sid, student) {
-    const folderId = (typeof M6_ROOM_FOLDERS !== 'undefined' && M6_ROOM_FOLDERS[student.folderKey]) || '';
+    const folderId = M6_ROOM_FOLDERS[student.folderKey] || '';
     if (!folderId) {
       showAuthError(`ไม่พบโฟลเดอร์ของห้อง ${student.room}`);
       return;
     }
 
-    sessionStorage.setItem(SESSION_KEY, sid);
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ sid, ...student }));
     showAuthError('');
 
     // Lock sidebar & upload dropdown strictly to this student's own room
@@ -966,23 +1008,28 @@ if (folderList) {
   }
 
   if (authForm) {
-    authForm.addEventListener('submit', (e) => {
+    authForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const sid = String(studentIdInput ? studentIdInput.value : '').trim();
       if (!sid) {
         showAuthError('กรุณากรอกเลขประจำตัวนักเรียน');
         return;
       }
-      if (typeof M6_STUDENTS === 'undefined') {
-        showAuthError('ไม่พบฐานข้อมูลนักเรียน ม.6 (m6_students.js)');
-        return;
+      showAuthError('');
+      const prevLabel = authSubmitBtn ? authSubmitBtn.textContent : '';
+      if (authSubmitBtn) { authSubmitBtn.disabled = true; authSubmitBtn.textContent = 'กำลังตรวจสอบ...'; }
+      try {
+        const student = await lookupStudentFromSupabase(sid);
+        if (!student) {
+          showAuthError('ไม่พบเลขประจำตัวนี้ในระดับชั้น ม.6 (เข้าดูได้เฉพาะนักเรียน ม.6 เท่านั้น)');
+          return;
+        }
+        enterStudentRoom(student.sid, student);
+      } catch (err) {
+        showAuthError(`เชื่อมต่อฐานข้อมูล Supabase ไม่สำเร็จ (${err.message || err})`);
+      } finally {
+        if (authSubmitBtn) { authSubmitBtn.disabled = false; authSubmitBtn.textContent = prevLabel; }
       }
-      const student = M6_STUDENTS[sid];
-      if (!student) {
-        showAuthError('ไม่พบเลขประจำตัวนี้ในระดับชั้น ม.6 (เข้าดูได้เฉพาะนักเรียน ม.6 เท่านั้น)');
-        return;
-      }
-      enterStudentRoom(sid, student);
     });
   }
 
@@ -991,11 +1038,16 @@ if (folderList) {
   }
 
   // Restore session in current tab if already verified
-  const savedSid = sessionStorage.getItem(SESSION_KEY);
-  if (savedSid && typeof M6_STUDENTS !== 'undefined' && M6_STUDENTS[savedSid]) {
-    enterStudentRoom(savedSid, M6_STUDENTS[savedSid]);
-  } else if (studentIdInput) {
-    studentIdInput.focus();
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY);
+    const saved = raw ? JSON.parse(raw) : null;
+    if (saved && saved.sid && saved.folderKey && M6_ROOM_FOLDERS[saved.folderKey]) {
+      enterStudentRoom(saved.sid, saved);
+    } else if (studentIdInput) {
+      studentIdInput.focus();
+    }
+  } catch (_) {
+    if (studentIdInput) studentIdInput.focus();
   }
 }
 
