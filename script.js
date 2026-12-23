@@ -1,35 +1,69 @@
-// ===== Background gallery (images from /pic folder) =====
+// ===== Background gallery (images from /pic folder, GPU-friendly count) =====
 const DEFAULT_PIC_IMAGES = [
+  'pic/482089428_1062759989215576_6899920855467002945_n.jpg',
+  'pic/485951030_1074948237996751_667633727002287224_n.jpg',
+  'pic/486106289_1075144701310438_6556205592078655379_n.jpg',
+  'pic/486370708_1075144457977129_1716318899712816688_n.jpg',
+  'pic/486873075_1075342361290672_3508738677481351612_n.jpg',
+  'pic/487100054_1080321777459397_7888222601733237087_n.jpg',
+  'pic/579191498_1279656757525897_7385037740074428369_n.jpg',
   'pic/603861341_1312217874269785_6791339167355319690_n.jpg',
-  'pic/754159985_1730769968134744_1833868514394885317_n.jpg',
+  'pic/615084889_1328071329351106_6794958484059319880_n.jpg',
+  'pic/615419298_1328071362684436_5102218773588853676_n.jpg',
+  'pic/629330461_1354392280052344_4970295657306960552_n.jpg',
+  'pic/735799326_1481827940642110_7048899804684898182_n.jpg',
+  'pic/755364449_1736067870937669_3689159350509736331_n.jpg',
+  'pic/775973251_1522903126534591_8722386427252922103_n.jpg',
+  'pic/776310614_1522903566534547_4667611524195200963_n.jpg',
+  'pic/778019021_1522903546534549_1285048199038621434_n.jpg',
+  'pic/783240702_2256037971900955_6222581089156088129_n.jpg',
+  'pic/784980966_1041521402045325_6432371086594961013_n.jpg',
+  'pic/813582638_1050670044461071_2785593795078559426_n.jpg',
+  'pic/813698538_1070344962374653_2565666625134458495_n.jpg',
+  'pic/814785783_1397581512586952_2549824560720150267_n.jpg',
   'pic/829226289_2152147888986242_6480014657945335275_n.jpg',
+  'pic/899513026_1607493514742218_6074853317076894456_n.jpg',
+  'pic/915079081_1991622738460954_5215186927081907764_n.jpg',
+  'pic/925639063_1624795319678704_8247667756283694970_n.jpg',
+  'pic/936961146_1650290743795828_9016806840982335156_n.jpg',
 ];
-const ROWS = 9, PER_ROW = 10;
+const isMobileBg = window.matchMedia('(max-width: 700px)').matches;
+const ROWS = isMobileBg ? 6 : 5;
+const PER_ROW = isMobileBg ? 4 : 7;
 const tilt = document.getElementById('tilt');
 
 function buildBackgroundGallery(pool) {
   if (!tilt || !pool.length) return;
-  tilt.innerHTML = '';
+  const frag = document.createDocumentFragment();
   for (let r = 0; r < ROWS; r++) {
     // Offset each row so adjacent rows don't align the exact same photo vertically
-    const urls = Array.from({ length: PER_ROW }, (_, c) => pool[(c + r * 2) % pool.length]);
+    const urls = Array.from({ length: PER_ROW }, (_, c) => pool[(c + r * 3) % pool.length]);
     const row = document.createElement('div');
     row.className = 'row';
-    row.style.marginLeft = (-(r * 120)) + 'px';
+    row.style.marginLeft = (-(r * 110)) + 'px';
     [...urls, ...urls].forEach(u => {
       const img = new Image();
+      img.decoding = 'async';
+      img.fetchPriority = 'low';
       img.src = u;
       img.alt = '';
       img.onerror = () => { img.style.visibility = 'hidden'; };
       row.appendChild(img);
     });
-    tilt.appendChild(row);
+    frag.appendChild(row);
   }
+  tilt.innerHTML = '';
+  tilt.appendChild(frag);
 }
 
 buildBackgroundGallery(DEFAULT_PIC_IMAGES);
 
-// Auto-discover any newly added photos in /pic when served over HTTP (Vercel, server.py, or directory listing)
+// Pause background sliding animations when tab is hidden to save CPU/GPU & battery
+document.addEventListener('visibilitychange', () => {
+  document.body.classList.toggle('tab-hidden', document.hidden);
+});
+
+// Auto-discover newly added photos in /pic when served over HTTP (Vercel or server.py)
 if (location.protocol.startsWith('http')) {
   fetch('/api/pics')
     .then(r => (r.ok ? r.json() : Promise.reject()))
@@ -40,21 +74,7 @@ if (location.protocol.startsWith('http')) {
         if (!same) buildBackgroundGallery(data.images);
       }
     })
-    .catch(() => {
-      // Fallback: try parsing directory index of /pic/ (e.g. VS Code Live Server / python -m http.server)
-      fetch('pic/')
-        .then(r => (r.ok ? r.text() : Promise.reject()))
-        .then(html => {
-          const matches = [...html.matchAll(/href=["']([^"'?#]+\.(?:jpe?g|png|webp|gif|avif|bmp))["']/gi)]
-            .map(m => m[1].replace(/^\.?\//, ''))
-            .map(p => (p.startsWith('pic/') || p.startsWith('/pic/') ? p.replace(/^\//, '') : `pic/${p}`));
-          const uniq = [...new Set(matches)];
-          if (uniq.length && uniq.length !== DEFAULT_PIC_IMAGES.length) {
-            buildBackgroundGallery(uniq);
-          }
-        })
-        .catch(() => {});
-    });
+    .catch(() => {});
 }
 
 // Countdown to 12 Feb 2570 (2027) 12:00, Thailand time (per-digit slide-down transition)
@@ -978,3 +998,36 @@ if (folderList) {
     studentIdInput.focus();
   }
 }
+
+// ===== Smooth Page Transitions between internal pages =====
+(function () {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+  // Ensure page is visible when navigated back via browser bfcache
+  window.addEventListener('pageshow', () => {
+    document.body.classList.remove('page-leaving');
+  });
+
+  document.addEventListener('click', (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const link = e.target.closest('a[href]');
+    if (!link) return;
+    if (link.target === '_blank' || link.hasAttribute('download')) return;
+
+    const rawHref = link.getAttribute('href') || '';
+    if (!rawHref || rawHref.startsWith('#') || /^(https?:|mailto:|tel:|javascript:)/i.test(rawHref)) return;
+
+    const currentFile = location.pathname.split('/').pop() || 'index.html';
+    const targetFile = rawHref.split('#')[0].split('?')[0].split('/').pop() || 'index.html';
+    if (currentFile === targetFile) {
+      e.preventDefault();
+      return;
+    }
+
+    e.preventDefault();
+    document.body.classList.add('page-leaving');
+    setTimeout(() => {
+      window.location.href = rawHref;
+    }, 190);
+  });
+})();
