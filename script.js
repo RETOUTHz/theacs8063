@@ -64,7 +64,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Auto-discover newly added photos in /pic when served over HTTP (Vercel or server.py)
-if (location.protocol.startsWith('http')) {
+if (tilt && location.protocol.startsWith('http')) {
   fetch('/api/pics')
     .then(r => (r.ok ? r.json() : Promise.reject()))
     .then(data => {
@@ -1222,6 +1222,6 @@ if (folderList) {
     document.body.classList.add('page-leaving');
     setTimeout(() => {
       window.location.href = rawHref;
-    }, 190);
+    }, 260);
   });
 })();

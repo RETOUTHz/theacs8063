@@ -14,6 +14,10 @@ body.page .stage {
   position: fixed;
 }
 
+body.page .stage::after {
+  background: none;
+}
+
 nav a.logo {
   text-decoration: none;
   opacity: 1;

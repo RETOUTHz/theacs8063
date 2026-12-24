@@ -98,7 +98,7 @@ nav {
   top: 22px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 5;
+  z-index: 20;
   width: min(1000px, 92vw);
   padding: 14px 28px;
   border-radius: 999px;
@@ -432,65 +432,86 @@ nav ul a.active {
   navigation: auto;
 }
 
-.hero,
-.timeline-wrap,
-.auth-gate,
-.photo-wrap {
-  animation: pageEnter .36s cubic-bezier(.22, .8, .28, 1) both;
-  transition: opacity .2s cubic-bezier(.4, 0, .2, 1), transform .2s cubic-bezier(.4, 0, .2, 1);
-}
-
-@keyframes pageEnter {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 14px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-body.page-leaving .hero,
-body.page-leaving .timeline-wrap,
-body.page-leaving .auth-gate,
-body.page-leaving .photo-wrap {
-  opacity: 0;
-  transform: translate3d(0, -10px, 0);
-  animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .hero,
-  .timeline-wrap,
-  .auth-gate,
-  .photo-wrap {
-    animation: none;
-    transition: none;
-  }
-}
-
-/* ===== Lightweight Page Transitions (GPU-only opacity/transform) ===== */
+/* ===== Smooth Page Transitions (cinematic & lightweight) ===== */
 @view-transition {
   navigation: auto;
 }
 
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: .32s;
+  animation-timing-function: cubic-bezier(.22, 1, .36, 1);
+}
+
+/* Thin accent sweep bar at top edge during page switch */
+body::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  z-index: 999;
+  background: linear-gradient(90deg, transparent, var(--accent), #ff5c6a, transparent);
+  transform-origin: left center;
+  transform: scaleX(0);
+  opacity: 0;
+  pointer-events: none;
+}
+
+body.page-leaving::before {
+  opacity: 1;
+  animation: pageProgressSweep .26s cubic-bezier(.22, 1, .36, 1) forwards;
+}
+
+@keyframes pageProgressSweep {
+  0% { transform: scaleX(0); }
+  100% { transform: scaleX(1); }
+}
+
+/* Dark fade curtain beneath navbar to avoid hard cut between pages */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  background: var(--bg);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .26s cubic-bezier(.4, 0, .2, 1);
+  animation: curtainFadeOut .38s cubic-bezier(.22, 1, .36, 1) both;
+}
+
+@keyframes curtainFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+body.page-leaving::after {
+  opacity: 1;
+  animation: none;
+}
+
 .hero,
 .timeline-wrap,
 .auth-gate,
 .photo-wrap {
-  animation: pageEnter .36s cubic-bezier(.22, .8, .28, 1) both;
-  transition: opacity .2s cubic-bezier(.4, 0, .2, 1), transform .2s cubic-bezier(.4, 0, .2, 1);
+  animation: pageEnter .48s cubic-bezier(.22, 1, .36, 1) both;
+  transition: opacity .24s cubic-bezier(.4, 0, .2, 1),
+              transform .24s cubic-bezier(.4, 0, .2, 1),
+              filter .24s cubic-bezier(.4, 0, .2, 1);
 }
 
 @keyframes pageEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 14px, 0);
+    transform: translate3d(0, 22px, 0) scale(.985);
+    filter: blur(4px);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
   }
 }
 
@@ -499,16 +520,24 @@ body.page-leaving .timeline-wrap,
 body.page-leaving .auth-gate,
 body.page-leaving .photo-wrap {
   opacity: 0;
-  transform: translate3d(0, -10px, 0);
+  transform: translate3d(0, -14px, 0) scale(.985);
+  filter: blur(3px);
   animation: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  body::before,
+  body::after {
+    animation: none;
+    transition: none;
+    display: none;
+  }
   .hero,
   .timeline-wrap,
   .auth-gate,
   .photo-wrap {
     animation: none;
     transition: none;
+    filter: none;
   }
 }
