@@ -980,10 +980,18 @@ if (folderList) {
       updateQueueRow(entry);
 
       try {
-        await uploadSingleFile(endpoint, targetFolderId, entry.file);
+        const res = await uploadSingleFile(endpoint, targetFolderId, entry.file);
         entry.state = 'ok';
         entry.statusText = 'สำเร็จ';
         okCount++;
+        // Record upload log to Supabase without blocking or failing the upload
+        logUploadToSupabase({
+          fileId: res && res.id ? res.id : null,
+          fileName: (res && res.name) || entry.file.name,
+          mimeType: (res && res.mimeType) || entry.file.type || null,
+          fileSize: entry.file.size,
+          folderId: targetFolderId,
+        });
       } catch (err) {
         entry.state = 'err';
         entry.statusText = 'ล้มเหลว';
@@ -1062,6 +1070,42 @@ if (folderList) {
   };
   const SESSION_KEY = 'theacs8063_m6_student_session';
   const authSubmitBtn = authForm ? authForm.querySelector('.auth-submit') : null;
+  let currentStudent = null;
+
+  function logUploadToSupabase({ fileId, fileName, mimeType, fileSize, folderId }) {
+    let student = currentStudent;
+    if (!student) {
+      try {
+        const raw = sessionStorage.getItem(SESSION_KEY);
+        student = raw ? JSON.parse(raw) : null;
+      } catch (_) {}
+    }
+    if (!student || !student.sid) return;
+
+    const payload = {
+      student_id: student.sid,
+      student_name: student.name || null,
+      student_class: student.room || null,
+      student_no: student.no ?? null,
+      folder_key: student.folderKey || null,
+      folder_id: folderId || null,
+      drive_file_id: fileId || null,
+      file_name: fileName || null,
+      mime_type: mimeType || null,
+      file_size: typeof fileSize === 'number' ? fileSize : null,
+    };
+
+    fetch(`${SUPABASE_URL}/rest/v1/upload_logs`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify(payload),
+    }).catch(err => console.warn('Upload log failed:', err));
+  }
 
   function showAuthError(msg) {
     if (!authError) return;
@@ -1103,7 +1147,8 @@ if (folderList) {
       return;
     }
 
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ sid, ...student }));
+    currentStudent = { sid, ...student };
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(currentStudent));
     showAuthError('');
 
     // Lock sidebar & upload dropdown strictly to this student's own room
@@ -1132,6 +1177,7 @@ if (folderList) {
   }
 
   function logoutStudent() {
+    currentStudent = null;
     sessionStorage.removeItem(SESSION_KEY);
     loadSeq++;
     closeLightbox();
