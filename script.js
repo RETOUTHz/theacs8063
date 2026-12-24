@@ -322,7 +322,8 @@ if (folderList) {
   }
 
   async function fetchPrivateMediaBlob(item, mode = 'view') {
-    const cached = blobCache.get(item.id);
+    const cacheKey = `${item.id}:${mode}`;
+    const cached = blobCache.get(cacheKey);
     if (cached) return cached;
 
     const endpoint = DRIVE_SCRIPT_URL.trim();
@@ -337,7 +338,7 @@ if (folderList) {
     }
     const objUrl = base64ToBlobUrl(data.data, data.mimeType || item.mimeType);
     const entry = { url: objUrl, name: data.name || item.name, mimeType: data.mimeType || item.mimeType };
-    blobCache.set(item.id, entry);
+    blobCache.set(cacheKey, entry);
     return entry;
   }
 

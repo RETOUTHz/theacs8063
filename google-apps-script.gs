@@ -110,7 +110,7 @@ function listFolderContents(folderId, fast) {
     const name = f.getName();
     let kind = 'file';
     if (/^video\/|\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(mime + ' ' + name)) kind = 'video';
-    else if (/^image\/|\.(jpe?g|png|gif|webp|heic|bmp|avif)$/i.test(mime + ' ' + name)) kind = 'image';
+    else if (/^image\/|\.(jpe?g|png|gif|webp|heic|heif|bmp|avif)$/i.test(mime + ' ' + name)) kind = 'image';
     else continue; // skip non-media files
 
     let thumbDataUrl = '';
@@ -210,14 +210,56 @@ function getFilePayload(fileId, mode) {
   }
 
   const file = DriveApp.getFileById(fileId);
+  const fileName = file.getName();
   const mime = file.getMimeType() || 'application/octet-stream';
   const size = file.getSize();
+  const isHeic = /heic|heif/i.test(mime) || /\.(heic|heif)$/i.test(fileName);
+
+  // Browsers like Chrome/Edge/Firefox cannot decode raw HEIC/HEIF in <img>.
+  // For viewing, serve Google Drive's high-res JPEG preview; keep mode='full' as original file for download.
+  if (mode === 'view' && isHeic) {
+    if (typeof Drive !== 'undefined') {
+      try {
+        const meta = Drive.Files.get(fileId, { fields: 'thumbnailLink' });
+        if (meta && meta.thumbnailLink) {
+          const hiUrl = meta.thumbnailLink.replace(/=s\d+.*$/, '=s2400');
+          const resp = UrlFetchApp.fetch(hiUrl, {
+            headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+            muteHttpExceptions: true,
+          });
+          if (resp.getResponseCode() === 200) {
+            const b = resp.getBlob();
+            return {
+              ok: true,
+              id: fileId,
+              name: fileName,
+              mimeType: b.getContentType() || 'image/jpeg',
+              data: Utilities.base64Encode(b.getBytes()),
+            };
+          }
+        }
+      } catch (_) {}
+    }
+    // Fallback to DriveApp thumbnail (always browser-readable JPEG/PNG)
+    try {
+      const t = file.getThumbnail();
+      if (t) {
+        return {
+          ok: true,
+          id: fileId,
+          name: fileName,
+          mimeType: t.getContentType() || 'image/jpeg',
+          data: Utilities.base64Encode(t.getBytes()),
+        };
+      }
+    } catch (_) {}
+  }
 
   // Apps Script response size cap safety (~38 MB raw file -> ~50 MB base64 JSON)
   const MAX_BYTES = 38 * 1024 * 1024;
   if (size > MAX_BYTES) {
     // If Drive API service is enabled and image is huge, try high-res thumbnail for viewing
-    if (mode === 'view' && /^image\//i.test(mime) && typeof Drive !== 'undefined') {
+    if (mode === 'view' && (/^image\//i.test(mime) || isHeic) && typeof Drive !== 'undefined') {
       try {
         const meta = Drive.Files.get(fileId, { fields: 'thumbnailLink' });
         if (meta && meta.thumbnailLink) {
@@ -229,7 +271,7 @@ function getFilePayload(fileId, mode) {
           return {
             ok: true,
             id: fileId,
-            name: file.getName(),
+            name: fileName,
             mimeType: b.getContentType(),
             data: Utilities.base64Encode(b.getBytes()),
           };
@@ -246,7 +288,7 @@ function getFilePayload(fileId, mode) {
   return {
     ok: true,
     id: fileId,
-    name: file.getName(),
+    name: fileName,
     mimeType: mime,
     size: size,
     data: Utilities.base64Encode(blob.getBytes()),
