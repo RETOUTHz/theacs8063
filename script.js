@@ -146,7 +146,7 @@ setInterval(tick, 1000);
 
 // ===== Photo page: Private Google Drive via Google Apps Script (List + View + Zoom + Video + Download + Upload) =====
 // วาง URL เว็บแอป Google Apps Script (ที่ลงท้ายด้วย /exec) ตรงนี้ที่เดียว ไม่ต้องเปิดแชร์โฟลเดอร์ Drive เป็นสาธารณะ:
-const DRIVE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyIzgH31ZzTtiBYAagfv-n2yLDne61OdPjRBPijLLA216QL40-ic675Up6RxOjyFQXJeg/exec';
+const DRIVE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwqH3c6p0-viSxTuQ48ddOb8bB8FmW4sPpigzJBePC4g6PwZj9QOFxjdH-WBu06KW9riw/exec';
 
 const folderList = document.getElementById('folder-list');
 if (folderList) {
@@ -374,6 +374,80 @@ if (folderList) {
     }
   }
 
+  const LIST_CACHE_PREFIX = 'theacs8063_drive_list_';
+  const thumbCache = new Map(); // fileId -> dataUrl
+  let thumbObserver = null;
+
+  function readPersistedFolderCache(folderId) {
+    try {
+      const raw = localStorage.getItem(LIST_CACHE_PREFIX + folderId);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.items)) return parsed;
+    } catch (_) {}
+    return null;
+  }
+
+  function writePersistedFolderCache(folderId, items) {
+    const key = LIST_CACHE_PREFIX + folderId;
+    const payload = { ts: Date.now(), items };
+    try {
+      localStorage.setItem(key, JSON.stringify(payload));
+    } catch (_) {
+      // If quota exceeded due to inline base64 thumbs, cache metadata only
+      try {
+        const slim = items.map(it => it.kind === 'folder' ? it : { ...it, thumb: '' });
+        localStorage.setItem(key, JSON.stringify({ ts: Date.now(), items: slim }));
+      } catch (_) {}
+    }
+  }
+
+  function itemsSignature(items) {
+    return items.map(it => `${it.id}:${it.name}:${it.kind}:${it.size || 0}`).join('|');
+  }
+
+  async function fetchCardThumb(item, imgEl) {
+    if (!item || !imgEl) return;
+    if (thumbCache.has(item.id)) {
+      const cached = thumbCache.get(item.id);
+      if (cached) {
+        item.thumb = cached;
+        imgEl.src = cached;
+        imgEl.style.opacity = '';
+      }
+      return;
+    }
+    const endpoint = DRIVE_SCRIPT_URL.trim();
+    if (!endpoint) return;
+    try {
+      const url = `${endpoint}${endpoint.includes('?') ? '&' : '?'}action=media&id=${encodeURIComponent(item.id)}&mode=thumb`;
+      const r = await fetch(url);
+      if (!r.ok) return;
+      const data = await r.json();
+      if (data && data.ok && data.data) {
+        const dataUrl = `data:${data.mimeType || 'image/jpeg'};base64,${data.data}`;
+        thumbCache.set(item.id, dataUrl);
+        item.thumb = dataUrl;
+        imgEl.src = dataUrl;
+        imgEl.style.opacity = '';
+      }
+    } catch (_) {}
+  }
+
+  function ensureThumbObserver() {
+    if (thumbObserver || typeof IntersectionObserver === 'undefined') return thumbObserver;
+    thumbObserver = new IntersectionObserver((entries, obs) => {
+      entries.forEach(entry => {
+        if (!entry.isIntersecting) return;
+        const img = entry.target;
+        obs.unobserve(img);
+        const item = img.__driveItem;
+        if (item) fetchCardThumb(item, img);
+      });
+    }, { rootMargin: '250px 0px' });
+    return thumbObserver;
+  }
+
   async function fetchFolderItems(folderId, force = false) {
     const cached = clientCache.get(folderId);
     if (!force && cached && Date.now() - cached.ts < 60000) {
@@ -382,15 +456,25 @@ if (folderList) {
 
     const endpoint = DRIVE_SCRIPT_URL.trim();
     if (endpoint) {
-      const url = `${endpoint}${endpoint.includes('?') ? '&' : '?'}action=list&folderId=${encodeURIComponent(folderId)}${force ? `&_=${Date.now()}` : ''}`;
+      const url = `${endpoint}${endpoint.includes('?') ? '&' : '?'}action=list&fast=1&folderId=${encodeURIComponent(folderId)}${force ? `&_=${Date.now()}` : ''}`;
       const r = await fetch(url);
       if (!r.ok) throw new Error(`Script HTTP ${r.status}`);
       const data = await r.json();
       if (!data || !data.ok || !Array.isArray(data.items)) {
         throw new Error((data && data.error) || 'Script error');
       }
-      clientCache.set(folderId, { ts: Date.now(), items: data.items });
-      return data.items;
+      // Preserve any already-fetched inline thumbnails if fast mode returns empty thumb
+      const merged = data.items.map(it => {
+        if (it.thumb) {
+          thumbCache.set(it.id, it.thumb);
+          return it;
+        }
+        const known = thumbCache.get(it.id);
+        return known ? { ...it, thumb: known } : it;
+      });
+      clientCache.set(folderId, { ts: Date.now(), items: merged });
+      writePersistedFolderCache(folderId, merged);
+      return merged;
     }
 
     // If DRIVE_SCRIPT_URL is not configured yet, check if folder happens to be public; otherwise prompt to set DRIVE_SCRIPT_URL
@@ -400,6 +484,7 @@ if (folderList) {
   }
 
   function renderItems(items) {
+    if (thumbObserver) thumbObserver.disconnect();
     galleryGrid.innerHTML = '';
     const folders = items
       .filter(it => it.kind === 'folder')
@@ -447,6 +532,8 @@ if (folderList) {
       galleryGrid.appendChild(card);
     });
 
+    const obs = ensureThumbObserver();
+
     // Render image / video / file cards
     mediaItems.forEach((item, idx) => {
       const isVideo = item.kind === 'video';
@@ -458,7 +545,7 @@ if (folderList) {
       const dlIconSm = '<svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>';
       card.innerHTML = `
         <div class="media-thumb-wrap">
-          <img alt="">
+          <img alt="" decoding="async" loading="lazy">
           ${isVideo ? `<div class="video-play-badge"><span>${playIcon}</span></div><span class="kind-pill video">วิดีโอ</span>` : '<span class="kind-pill">รูปภาพ</span>'}
           <div class="card-actions">
             <button type="button" class="card-action-btn act-view" title="${isVideo ? 'เล่นคลิป' : 'ดูขยาย'}">${isVideo ? playIconSm : zoomIconSm}</button>
@@ -469,12 +556,18 @@ if (folderList) {
           <span class="media-name"></span>
         </div>`;
       const img = card.querySelector('img');
-      if (item.thumb) {
-        img.src = item.thumb;
+      img.alt = item.name;
+      const thumbSrc = item.thumb || thumbCache.get(item.id) || '';
+      if (thumbSrc) {
+        item.thumb = thumbSrc;
+        thumbCache.set(item.id, thumbSrc);
+        img.src = thumbSrc;
       } else {
         img.style.opacity = '0';
+        img.__driveItem = item;
+        if (obs) obs.observe(img);
+        else fetchCardThumb(item, img);
       }
-      img.alt = item.name;
       card.querySelector('.media-name').textContent = item.name;
 
       const dl = card.querySelector('.act-dl');
@@ -497,16 +590,35 @@ if (folderList) {
     updateHeaderLinks(folderId, label);
 
     galleryPane.hidden = false;
-    galleryGrid.innerHTML = '';
-    galleryStatus.hidden = false;
-    galleryStatus.textContent = 'กำลังโหลดรูปและคลิป...';
+
+    // Show cached items immediately (stale-while-revalidate) so page never sits blank
+    const memCached = clientCache.get(folderId);
+    const diskCached = !memCached ? readPersistedFolderCache(folderId) : null;
+    const initialCache = memCached || diskCached;
+    let renderedSig = '';
+
+    if (initialCache && Array.isArray(initialCache.items)) {
+      if (!memCached) clientCache.set(folderId, initialCache);
+      renderItems(initialCache.items);
+      renderedSig = itemsSignature(initialCache.items);
+      // If memory cache is fresh and not forced, no need to re-fetch immediately
+      if (!force && memCached && Date.now() - memCached.ts < 60000) return;
+    } else {
+      galleryGrid.innerHTML = '';
+      galleryStatus.hidden = false;
+      galleryStatus.textContent = 'กำลังโหลดรูปและคลิป...';
+    }
 
     try {
       const items = await fetchFolderItems(folderId, force);
       if (seq !== loadSeq) return;
-      renderItems(items);
+      if (!renderedSig || itemsSignature(items) !== renderedSig) {
+        renderItems(items);
+      }
     } catch (err) {
       if (seq !== loadSeq) return;
+      // Keep showing cached items if background refresh fails
+      if (renderedSig) return;
       galleryStatus.hidden = false;
       if (err && (err.code === 'NO_SCRIPT_URL' || err.message === 'NO_SCRIPT_URL')) {
         galleryStatus.innerHTML = 'กรุณาใส่ URL ของ Google Apps Script ลงในตัวแปร <b>DRIVE_SCRIPT_URL</b> ในไฟล์ <b>script.js</b> (บรรทัดที่ 47)';
@@ -724,6 +836,19 @@ if (folderList) {
     });
   }
 
+  function updateQueueRow(entry) {
+    if (!entry || !entry.el) return;
+    const statusEl = entry.el.querySelector('.queue-status');
+    if (statusEl) {
+      statusEl.className = `queue-status ${entry.state || ''}`;
+      statusEl.textContent = entry.statusText || 'พร้อมอัปโหลด';
+    }
+    const sizeEl = entry.el.querySelector('.queue-size');
+    if (sizeEl && entry.sizeLabel) {
+      sizeEl.textContent = entry.sizeLabel;
+    }
+  }
+
   function renderQueue() {
     uploadQueueEl.innerHTML = '';
     queuedFiles.forEach((entry, idx) => {
@@ -736,11 +861,12 @@ if (folderList) {
         <div class="queue-thumb">${isVid ? filmIcon : ''}</div>
         <div class="queue-info">
           <div class="queue-name"></div>
-          <div class="queue-meta"><span>${formatBytes(entry.file.size)}</span><span>${isVid ? 'วิดีโอ' : 'รูปภาพ'}</span></div>
+          <div class="queue-meta"><span class="queue-size"></span><span>${isVid ? 'วิดีโอ' : 'รูปภาพ'}</span></div>
         </div>
         <span class="queue-status ${entry.state || ''}">${entry.statusText || 'พร้อมอัปโหลด'}</span>
         ${isUploading ? '' : `<button type="button" class="queue-remove" title="เอาออก">${closeIconSm}</button>`}`;
       li.querySelector('.queue-name').textContent = entry.file.name;
+      li.querySelector('.queue-size').textContent = entry.sizeLabel || formatBytes(entry.file.size);
       if (!isVid && entry.previewUrl) {
         const img = document.createElement('img');
         img.src = entry.previewUrl;
@@ -755,6 +881,7 @@ if (folderList) {
           renderQueue();
         });
       }
+      entry.el = li;
       uploadQueueEl.appendChild(li);
     });
     uploadSubmit.disabled = isUploading || queuedFiles.length === 0;
@@ -765,7 +892,14 @@ if (folderList) {
     [...fileList].forEach(file => {
       if (!/^(image|video)\//i.test(file.type)) return;
       const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
-      queuedFiles.push({ file, previewUrl, state: '', statusText: 'พร้อมอัปโหลด' });
+      queuedFiles.push({
+        file,
+        previewUrl,
+        state: '',
+        statusText: 'พร้อมอัปโหลด',
+        sizeLabel: formatBytes(file.size),
+        el: null,
+      });
     });
     renderQueue();
   }
@@ -829,17 +963,22 @@ if (folderList) {
     if (!queuedFiles.length || isUploading) return;
 
     const targetFolderId = uploadFolderSelect ? uploadFolderSelect.value : currentFolderId;
+    const total = queuedFiles.length;
+    const pending = queuedFiles.filter(e => e.state !== 'ok');
+    let okCount = total - pending.length;
+    let doneCount = okCount;
+    let failMsg = '';
+
     isUploading = true;
-    uploadSubmit.textContent = 'กำลังอัปโหลด...';
+    uploadSubmit.textContent = `กำลังอัปโหลด (${doneCount}/${total})...`;
     renderQueue();
     showUploadMsg('');
 
-    let okCount = 0;
-    for (const entry of queuedFiles) {
-      if (entry.state === 'ok') { okCount++; continue; }
+    await Promise.all(pending.map(async (entry) => {
       entry.state = 'run';
       entry.statusText = 'กำลังอัปโหลด...';
-      renderQueue();
+      updateQueueRow(entry);
+
       try {
         await uploadSingleFile(endpoint, targetFolderId, entry.file);
         entry.state = 'ok';
@@ -848,26 +987,29 @@ if (folderList) {
       } catch (err) {
         entry.state = 'err';
         entry.statusText = 'ล้มเหลว';
-        showUploadMsg(`อัปโหลด "${entry.file.name}" ไม่สำเร็จ: ${err.message || err}`, 'err');
+        failMsg = `อัปโหลด "${entry.file.name}" ไม่สำเร็จ: ${err.message || err}`;
+        showUploadMsg(failMsg, 'err');
       }
-      renderQueue();
-    }
+      doneCount++;
+      uploadSubmit.textContent = `กำลังอัปโหลด (${doneCount}/${total})...`;
+      updateQueueRow(entry);
+    }));
 
     isUploading = false;
     uploadSubmit.textContent = 'เริ่มอัปโหลด';
     renderQueue();
 
-    if (okCount === queuedFiles.length) {
+    if (okCount === total) {
       showUploadMsg(`อัปโหลดสำเร็จทั้งหมด ${okCount} ไฟล์! กำลังอัปเดตแกลเลอรี...`, 'ok');
       queuedFiles.forEach(e => e.previewUrl && URL.revokeObjectURL(e.previewUrl));
       queuedFiles = [];
       renderQueue();
       clientCache.delete(targetFolderId);
-      setTimeout(() => {
-        if (currentFolderId === targetFolderId) {
-          loadFolder(currentFolderId, currentFolderName, true);
-        }
-      }, 900);
+      if (currentFolderId === targetFolderId) {
+        loadFolder(currentFolderId, currentFolderName, true);
+      }
+    } else if (failMsg) {
+      showUploadMsg(failMsg, 'err');
     }
   }
 
@@ -906,17 +1048,17 @@ if (folderList) {
   const SUPABASE_URL = 'https://qoczomrlaxbmuvitnzul.supabase.co';
   const SUPABASE_KEY = 'sb_publishable_MxKsP9IhyPRcYebvX-OR6Q_kuW8daom';
   const M6_ROOM_FOLDERS = {
-    '6/1': '1ZvV02v3R4nFFMTey3D9W24qAoiMmdnJq',
-    '6/2': '139POnT9IrhQ4SDM1oFOrdtSD744XI8sb',
-    '6/3': '1mfRmawBULu1yyjgc7GT3ZV0dnOFIAdL9',
-    '6/4': '1uMR4Hsr_SaUTF3R2nPj7pVvxsQoxQzLs',
-    '6/5': '1xDkhT60LYcsnUOLo6-P83EPW4atofVZD',
-    '6/6': '1ILp5uqvZG8fNSHPh77f6-6mlVrjqh90e',
-    '6/7': '1OMNjEAUyZRt_9wvXZT9n9HNag7a8AxP2',
-    '6/8': '1vq_lbjSOd0rROjsNQlCyfJNJr2V5CzmM',
-    '6/9': '1YrN92ujf0PvgqsJZrAeEvtgOM9FuJyor',
-    '6IS': '1Xv3DXMxYkyaAU0XVAr-_CjGk4_L_jxhd',
-    '6IB': '1N1s3Op-qo1Il4N3yIEfDOSCnm6skrufY',
+    '6/1': '1kIn0XRhNAZAjHpfc9HDzBb4aIseOY983',
+    '6/2': '1Pp6wXBkNAnFFV4RDE-MIQ917NsAY8zip',
+    '6/3': '1MemOWws7SITmnen3Hus84MD92hZNBPQd',
+    '6/4': '1fbz1UnF5IzFn1mvWKwSoGTWL_TAch79B',
+    '6/5': '1lSuMSKBN2NYUPMhX_nYKLt4G7IvnTOeG',
+    '6/6': '14Xu-UZQchZUJBro5kcdMS6vaMS13o1hx',
+    '6/7': '1uqadyAytHWXQAGLHffgx0r215mp-eo91',
+    '6/8': '15HO4Qv-c3Vxa2BiNeaRxm0fMqyh8wdSB',
+    '6/9': '10CPGOdu8XcGbVu1m_ve17w5MyN1Vy7gC',
+    '6IS': '1I4539izmqwbXv7FAs-kf-wwvgu7Ts9X8',
+    '6IB': '15E_0on__kfUNKjT3MYcBIM8kSipF3ClQ',
   };
   const SESSION_KEY = 'theacs8063_m6_student_session';
   const authSubmitBtn = authForm ? authForm.querySelector('.auth-submit') : null;

@@ -3,7 +3,7 @@
  * รองรับครบในตัวเดียว: ดูรายการโฟลเดอร์/รูป/คลิป, โหลดภาพพรีวิว, ขยายภาพคมชัด, ดูคลิป, ดาวน์โหลด และอัปโหลด
  *
  * วิธีติดตั้ง (ทำครั้งเดียว ~1 นาที):
- * 1. เปิด https://script.google.com ด้วยบัญชี Google ที่เป็นเจ้าของโฟลเดอร์ 18skK-H83Bo95Dyn6ZdYHE5CpvJoFnlTV
+ * 1. เปิด https://script.google.com ด้วยบัญชี Google ที่เป็นเจ้าของโฟลเดอร์ 1Sqju_mvP3MnsCvWsIYtbzzAJ6qLgs4KH
  * 2. กด "+ โครงการใหม่" (New project) -> ลบโค้ดเดิมทั้งหมด แล้ววางโค้ดในไฟล์นี้ลงไป
  * 3. ด้านซ้ายกดเครื่องหมาย "+" ข้างคำว่า "บริการ" (Services) -> เลือก "Drive API" (v2 หรือ v3 ก็ได้) -> กด "เพิ่ม" (Add)
  *    (ช่วยให้ดึงรูป Thumbnail ของวิดีโอและรูปขนาดใหญ่ได้เร็วขึ้น หากไม่เปิดก็ยังใช้งานได้ปกติ)
@@ -15,11 +15,17 @@
  * 7. คัดลอก URL ที่ลงท้ายด้วย /exec ไปวางในตัวแปร DRIVE_SCRIPT_URL ในไฟล์ script.js
  */
 
-const ROOT_FOLDER_ID = '18skK-H83Bo95Dyn6ZdYHE5CpvJoFnlTV';
+const ROOT_FOLDER_ID = '1Sqju_mvP3MnsCvWsIYtbzzAJ6qLgs4KH';
 
 function isInsideRoot(targetId, isFile) {
   if (!targetId) return false;
   if (!isFile && targetId === ROOT_FOLDER_ID) return true;
+  const cache = CacheService.getScriptCache();
+  const cacheKey = (isFile ? 'rf_' : 'rd_') + targetId;
+  try {
+    const cached = cache.get(cacheKey);
+    if (cached === '1') return true;
+  } catch (_) {}
   try {
     let parents = isFile
       ? DriveApp.getFileById(targetId).getParents()
@@ -32,7 +38,10 @@ function isInsideRoot(targetId, isFile) {
     while (queue.length > 0 && steps++ < 40) {
       const folder = queue.shift();
       const fid = folder.getId();
-      if (fid === ROOT_FOLDER_ID) return true;
+      if (fid === ROOT_FOLDER_ID) {
+        try { cache.put(cacheKey, '1', 21600); } catch (_) {}
+        return true;
+      }
       if (visited[fid]) continue;
       visited[fid] = true;
       const up = folder.getParents();
@@ -56,10 +65,11 @@ function doGet(e) {
 
     if (action === 'list') {
       const folderId = String(p.folderId || ROOT_FOLDER_ID).trim();
+      const fast = String(p.fast || '') === '1';
       if (!isInsideRoot(folderId, false)) {
         return jsonOut({ ok: false, error: 'ไม่อนุญาตให้เข้าถึงโฟลเดอร์นี้' });
       }
-      return jsonOut({ ok: true, folderId: folderId, items: listFolderContents(folderId) });
+      return jsonOut({ ok: true, folderId: folderId, items: listFolderContents(folderId, fast) });
     }
 
     if (action === 'media') {
@@ -77,7 +87,7 @@ function doGet(e) {
   }
 }
 
-function listFolderContents(folderId) {
+function listFolderContents(folderId, fast) {
   const folder = DriveApp.getFolderById(folderId);
   const items = [];
 
@@ -104,28 +114,30 @@ function listFolderContents(folderId) {
     else continue; // skip non-media files
 
     let thumbDataUrl = '';
-    try {
-      const thumbBlob = f.getThumbnail();
-      if (thumbBlob) {
-        thumbDataUrl = 'data:' + thumbBlob.getContentType() + ';base64,' + Utilities.base64Encode(thumbBlob.getBytes());
-      }
-    } catch (_) {}
-
-    // Fallback via Advanced Drive service thumbnailLink if enabled
-    if (!thumbDataUrl && typeof Drive !== 'undefined') {
+    if (!fast) {
       try {
-        const meta = Drive.Files.get(f.getId(), { fields: 'thumbnailLink' });
-        if (meta && meta.thumbnailLink) {
-          const resp = UrlFetchApp.fetch(meta.thumbnailLink, {
-            headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
-            muteHttpExceptions: true,
-          });
-          if (resp.getResponseCode() === 200) {
-            const b = resp.getBlob();
-            thumbDataUrl = 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes());
-          }
+        const thumbBlob = f.getThumbnail();
+        if (thumbBlob) {
+          thumbDataUrl = 'data:' + thumbBlob.getContentType() + ';base64,' + Utilities.base64Encode(thumbBlob.getBytes());
         }
       } catch (_) {}
+
+      // Fallback via Advanced Drive service thumbnailLink if enabled
+      if (!thumbDataUrl && typeof Drive !== 'undefined') {
+        try {
+          const meta = Drive.Files.get(f.getId(), { fields: 'thumbnailLink' });
+          if (meta && meta.thumbnailLink) {
+            const resp = UrlFetchApp.fetch(meta.thumbnailLink, {
+              headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+              muteHttpExceptions: true,
+            });
+            if (resp.getResponseCode() === 200) {
+              const b = resp.getBlob();
+              thumbDataUrl = 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes());
+            }
+          }
+        } catch (_) {}
+      }
     }
 
     items.push({
@@ -142,22 +154,64 @@ function listFolderContents(folderId) {
 }
 
 function getFilePayload(fileId, mode) {
+  if (mode === 'thumb') {
+    const cache = CacheService.getScriptCache();
+    const thumbKey = 'th_' + fileId;
+    try {
+      const hit = cache.get(thumbKey);
+      if (hit) return JSON.parse(hit);
+    } catch (_) {}
+
+    const file = DriveApp.getFileById(fileId);
+    let payload = null;
+    try {
+      const t = file.getThumbnail();
+      if (t) {
+        payload = {
+          ok: true,
+          id: fileId,
+          name: file.getName(),
+          mimeType: t.getContentType(),
+          data: Utilities.base64Encode(t.getBytes()),
+        };
+      }
+    } catch (_) {}
+
+    if (!payload && typeof Drive !== 'undefined') {
+      try {
+        const meta = Drive.Files.get(fileId, { fields: 'thumbnailLink' });
+        if (meta && meta.thumbnailLink) {
+          const resp = UrlFetchApp.fetch(meta.thumbnailLink, {
+            headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+            muteHttpExceptions: true,
+          });
+          if (resp.getResponseCode() === 200) {
+            const b = resp.getBlob();
+            payload = {
+              ok: true,
+              id: fileId,
+              name: file.getName(),
+              mimeType: b.getContentType(),
+              data: Utilities.base64Encode(b.getBytes()),
+            };
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (payload) {
+      try {
+        const raw = JSON.stringify(payload);
+        if (raw.length < 95000) cache.put(thumbKey, raw, 21600);
+      } catch (_) {}
+      return payload;
+    }
+    return { ok: false, error: 'ไม่มีภาพพรีวิว' };
+  }
+
   const file = DriveApp.getFileById(fileId);
   const mime = file.getMimeType() || 'application/octet-stream';
   const size = file.getSize();
-
-  if (mode === 'thumb') {
-    const t = file.getThumbnail();
-    if (t) {
-      return {
-        ok: true,
-        id: fileId,
-        name: file.getName(),
-        mimeType: t.getContentType(),
-        data: Utilities.base64Encode(t.getBytes()),
-      };
-    }
-  }
 
   // Apps Script response size cap safety (~38 MB raw file -> ~50 MB base64 JSON)
   const MAX_BYTES = 38 * 1024 * 1024;
