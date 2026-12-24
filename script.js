@@ -144,6 +144,46 @@ function tick() {
 tick();
 setInterval(tick, 1000);
 
+// Alternate homepage label between "LAST CHAPTER!" and "#ท้าย8063"
+const countdownLabelEl = document.getElementById('countdown-label');
+if (countdownLabelEl) {
+  const labelPhrases = [
+    { text: 'LAST CHAPTER!', thai: false, duration: 5000 },
+    { text: '#เทพบุตร8063', thai: true, duration: 2800 },
+  ];
+  let phraseIdx = 0;
+
+  // Wrap initial phrase in a stackable layer for seamless simultaneous swap
+  countdownLabelEl.innerHTML = '';
+  const initialSpan = document.createElement('span');
+  initialSpan.className = 'label-phrase';
+  initialSpan.textContent = labelPhrases[0].text;
+  countdownLabelEl.appendChild(initialSpan);
+
+  function scheduleNextLabel() {
+    setTimeout(() => {
+      const outgoing = countdownLabelEl.querySelector('.label-phrase:not(.label-out)');
+      phraseIdx = (phraseIdx + 1) % labelPhrases.length;
+      const next = labelPhrases[phraseIdx];
+
+      const incoming = document.createElement('span');
+      incoming.className = `label-phrase label-in${next.thai ? ' is-thai' : ''}`;
+      incoming.textContent = next.text;
+
+      if (outgoing) {
+        outgoing.classList.remove('label-in');
+        outgoing.classList.add('label-out');
+        outgoing.addEventListener('animationend', () => outgoing.remove(), { once: true });
+      }
+      countdownLabelEl.appendChild(incoming);
+      incoming.addEventListener('animationend', () => incoming.classList.remove('label-in'), { once: true });
+
+      scheduleNextLabel();
+    }, labelPhrases[phraseIdx].duration);
+  }
+  scheduleNextLabel();
+}
+
 // ===== Photo page: Private Google Drive via Google Apps Script (List + View + Zoom + Video + Download + Upload) =====
 // วาง URL เว็บแอป Google Apps Script (ที่ลงท้ายด้วย /exec) ตรงนี้ที่เดียว ไม่ต้องเปิดแชร์โฟลเดอร์ Drive เป็นสาธารณะ:
 const DRIVE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwqH3c6p0-viSxTuQ48ddOb8bB8FmW4sPpigzJBePC4g6PwZj9QOFxjdH-WBu06KW9riw/exec';
